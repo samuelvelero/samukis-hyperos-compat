@@ -67,6 +67,16 @@ class IslandSpec(
     val popOnUpdate: Boolean = false,
     /** 0 = live until the source notification goes away; otherwise auto-dismiss after this long. */
     val autoDismissMs: Long = 0L,
+    /**
+     * Safety net, in minutes: HyperOS (MiuiTimeoutCoordinator) cancels the island by itself after
+     * this long, even if our process is dead, so no orphan card stays on the lock screen. Each
+     * update restarts it. Not a substitute for [autoDismissMs].
+     */
+    val safetyTimeoutMin: Int = when (kind) {
+        IslandKind.INCOMING, IslandKind.TIMER -> 240
+        IslandKind.PROGRESS -> 60
+        IslandKind.STATUS -> 180
+    },
 ) {
     /** Cheap fingerprint so identical updates from the source app are skipped. */
     fun contentHash(): Int {

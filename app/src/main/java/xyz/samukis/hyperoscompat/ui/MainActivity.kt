@@ -278,7 +278,8 @@ class MainActivity : AppCompatActivity() {
             requestPostNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
         }
-        IslandPoster(this, settings).postDemo()
+        // Through the service when it runs, so the demo also follows lock and unlock (its card).
+        IslandBridgeService.instance?.postDemo() ?: IslandPoster(this, settings).postDemo()
         Toast.makeText(this, R.string.toast_test_posted, Toast.LENGTH_SHORT).show()
     }
 
@@ -365,6 +366,13 @@ class MainActivity : AppCompatActivity() {
         b.switchPaused.isChecked = !settings.paused
         b.switchPaused.setOnCheckedChangeListener { _, checked -> settings.paused = !checked }
 
+        b.switchLockCards.isChecked = settings.lockscreenCards
+        b.switchLockCards.setOnCheckedChangeListener { _, checked ->
+            settings.lockscreenCards = checked
+            b.switchShade.isEnabled = checked
+        }
+
+        b.switchShade.isEnabled = settings.lockscreenCards
         b.switchShade.isChecked = settings.showInShade
         b.switchShade.setOnCheckedChangeListener { _, checked -> settings.showInShade = checked }
 

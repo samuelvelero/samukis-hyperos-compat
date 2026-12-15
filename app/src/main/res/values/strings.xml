@@ -82,7 +82,8 @@
     <!-- Diagnostics -->
     <string name="section_diagnostics">Diagnostics</string>
     <string name="diag_hint">Only needed when something does not show up.</string>
-    <string name="pref_show_in_shade">Also show islands in the notification shade</string>
+    <string name="pref_lockscreen_cards">Card on the lock screen</string>
+    <string name="pref_show_in_shade">Keep the card in the shade after unlocking</string>
     <string name="pref_inspector">Log matching notifications (inspector)</string>
     <string name="pref_respect_dnd">Respect Do Not Disturb (calls still show)</string>
     <string name="action_autostart_settings">Autostart settings</string>

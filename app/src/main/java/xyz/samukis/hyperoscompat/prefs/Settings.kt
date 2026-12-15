@@ -17,6 +17,24 @@ class Settings(context: Context) {
         get() = sp.getBoolean(KEY_INSPECTOR, true)
         set(value) = sp.edit { putBoolean(KEY_INSPECTOR, value) }
 
+    /**
+     * HyperOS 4: give islands their Liquid Glass card in the pinned section of the lock screen.
+     * The card shows in the shade too while it exists; [showInShade] decides whether it stays
+     * there after unlocking.
+     */
+    var lockscreenCards: Boolean
+        get() = sp.getBoolean(KEY_LOCK_CARDS, true)
+        set(value) = sp.edit { putBoolean(KEY_LOCK_CARDS, value) }
+
+    /** Per app: lock screen card on or off. Only read when [lockscreenCards] is on. */
+    fun isLockscreenCardEnabled(pkg: String): Boolean = sp.getBoolean(lockKey(pkg), true)
+    fun setLockscreenCardEnabled(pkg: String, enabled: Boolean) = sp.edit { putBoolean(lockKey(pkg), enabled) }
+
+    /**
+     * Keep the island's card in the notification shade after unlocking. Off: once unlocked only the
+     * island remains (the source app's own notification is already in the shade). The key is the
+     * old "show islands in the shade" one, so the user's choice carries over.
+     */
     var showInShade: Boolean
         get() = sp.getBoolean(KEY_SHADE, true)
         set(value) = sp.edit { putBoolean(KEY_SHADE, value) }
@@ -50,10 +68,12 @@ class Settings(context: Context) {
     companion object {
         const val KEY_INSPECTOR = "inspector"
         const val KEY_SHADE = "show_in_shade"
+        const val KEY_LOCK_CARDS = "lockscreen_cards"
         const val KEY_PAUSED = "paused"
         const val KEY_DND = "respect_dnd"
         const val KEY_SWIPE_SEARCH = "swipe_search"
         const val KEY_BACKUP = "backup_"
         fun appKey(pkg: String) = "app_$pkg"
+        fun lockKey(pkg: String) = "lock_$pkg"
     }
 }

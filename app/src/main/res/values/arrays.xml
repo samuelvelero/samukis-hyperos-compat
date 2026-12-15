@@ -106,6 +106,8 @@
         <item>trip complete</item><item>you\'ve arrived</item><item>you have arrived</item><item>add a tip</item><item>tip your</item>
         <item>recibo</item><item>califica</item><item>calificar</item><item>gracias por viajar</item><item>cómo estuvo</item><item>como estuvo</item>
         <item>viaje finalizado</item><item>viaje terminado</item><item>propina</item><item>llegaste</item><item>has llegado a tu destino</item>
+        <item>viaje cancelado</item><item>canceló el viaje</item><item>canceló tu viaje</item><item>se canceló</item><item>fue cancelado</item>
+        <item>trip canceled</item><item>trip cancelled</item><item>ride canceled</item><item>ride cancelled</item><item>was canceled</item><item>was cancelled</item>
     </string-array>
     <string-array name="kw_ride_searching">
         <item>looking for</item><item>finding</item><item>searching</item><item>matching</item><item>confirming</item>

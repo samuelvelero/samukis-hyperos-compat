@@ -41,6 +41,8 @@ estados están en `res/values/arrays.xml`, en español e inglés.
 
 ## Calidad de vida
 
+- **HyperOS 4: tarjeta Liquid Glass fija en la pantalla de bloqueo** (todas menos Spotify), actualizada en
+  sitio y retirada sola al terminar. Ver [docs/HYPEROS4-PANTALLA-BLOQUEO.md](docs/HYPEROS4-PANTALLA-BLOQUEO.md).
 - **Mosaico de ajustes rápidos "Islas Samukis"**: pausa o reanuda todas las islas con un toque.
 - **Respetar No molestar**: con No molestar activo solo las llamadas generan isla (opcional).
 - **Arranque y actualizaciones**: un receptor re-vincula el servicio tras reiniciar o actualizar por Obtainium.

@@ -65,7 +65,8 @@
 
     <string name="section_diagnostics">Diagnóstico</string>
     <string name="diag_hint">Solo hace falta cuando algo no aparece.</string>
-    <string name="pref_show_in_shade">Mostrar también las islas en el panel de notificaciones</string>
+    <string name="pref_lockscreen_cards">Tarjeta en la pantalla de bloqueo</string>
+    <string name="pref_show_in_shade">Mantener la tarjeta en el panel al desbloquear</string>
     <string name="pref_inspector">Registrar notificaciones reconocidas (inspector)</string>
     <string name="pref_respect_dnd">Respetar No molestar (las llamadas sí se muestran)</string>
     <string name="action_autostart_settings">Inicio automático</string>

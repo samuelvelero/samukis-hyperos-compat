@@ -59,7 +59,8 @@ class UberBridge(context: Context) : SessionBridge(
 
     override fun session(x: Notif, firstSeen: Long, now: Long): IslandSpec? {
         val h = x.haystack
-        if (kw.looksTripOver(h)) {
+        // "Your driver cancelled, finding you another one" is not the end of the ride.
+        if (kw.looksTripOver(h) && !kw.looksRideSearching(h)) {
             if (x.ongoing || x.sbn.key == ownerKey) endSession()
             return null
         }
@@ -130,6 +131,7 @@ class UberBridge(context: Context) : SessionBridge(
 
         return IslandSpec(
             kind = IslandKind.STATUS,
+            safetyTimeoutMin = 180,
             title = title,
             subtitle = content,
             detail = detail,

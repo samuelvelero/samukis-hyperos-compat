@@ -66,6 +66,7 @@ class DeliveryBridge(
 
         val spec = IslandSpec(
             kind = IslandKind.STATUS,
+            safetyTimeoutMin = 150,
             title = x.title.ifEmpty { appName },
             subtitle = x.text.ifEmpty { null },
             trailing = if (!done && minutesLeft != null) str(R.string.minutes_short, minutesLeft) else null,

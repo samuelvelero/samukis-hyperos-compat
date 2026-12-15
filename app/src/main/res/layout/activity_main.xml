@@ -243,6 +243,14 @@
                 android:paddingVertical="8dp">
 
                 <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/switchLockCards"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:minHeight="52dp"
+                    android:text="@string/pref_lockscreen_cards"
+                    android:textAppearance="?attr/textAppearanceBodyMedium" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/switchShade"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

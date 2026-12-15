@@ -1,5 +1,6 @@
 package xyz.samukis.hyperoscompat.island
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -22,6 +23,7 @@ import io.github.d4viddf.hyperisland_kit.models.ImageTextInfoRight
 import io.github.d4viddf.hyperisland_kit.models.PicInfo
 import io.github.d4viddf.hyperisland_kit.models.TextInfo
 import io.github.d4viddf.hyperisland_kit.models.TimerInfo
+import org.json.JSONObject
 import xyz.samukis.hyperoscompat.App
 import xyz.samukis.hyperoscompat.R
 import xyz.samukis.hyperoscompat.bridge.ActionRole
@@ -35,18 +37,49 @@ import xyz.samukis.hyperoscompat.receiver.DismissReceiver
 /**
  * Turns an [IslandSpec] into a HyperOS focus notification using the HyperIsland ToolKit.
  * One plain notification carries the `miui.focus.*` extras; the system draws the island.
+ *
+ * HyperOS 4 also draws a Liquid Glass *card* for it (lock screen, shade, AOD) unless
+ * `param_v2.isShowNotification` is false. See docs/HYPEROS4-PANTALLA-BLOQUEO.md.
+ *
+ * @param onSelfCancel called just before the poster cancels one of its own notifications to
+ *        drop its card, so the listener does not mistake the removal for a user dismissal.
  */
-class IslandPoster(private val context: Context, private val settings: Settings) {
+class IslandPoster(
+    private val context: Context,
+    private val settings: Settings,
+    private val onSelfCancel: (Int) -> Unit = {},
+) {
     private val nm = context.getSystemService(NotificationManager::class.java)
+    private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val iconCache = HashMap<String, Icon>()
     private val roundIconCache = HashMap<String, Icon>()
     private val glyphCache = HashMap<Int, Icon>()
+
+    /** Last call per notification id, so a lock or unlock can re-post it with or without its card. */
+    private class Posted(
+        val pkg: String,
+        val spec: IslandSpec,
+        val source: Notification?,
+        val sourceKey: String?,
+        /** Epoch millis of the auto-dismiss, 0 = none. */
+        val deadline: Long,
+        val card: Boolean,
+    )
+    private val posted = HashMap<Int, Posted>()
+
+    /**
+     * Last lock state the service told us about. Between screen-off and the keyguard actually
+     * locking (lock delay), isKeyguardLocked is still false; without this an update arriving then
+     * would drop the card that screen-off just added.
+     */
+    private var screenLocked = isLocked()
 
     /**
      * @param sourceKey key of the source notification; when given, island buttons that are not
      *        activities are routed through [ActionReceiver] and forwarded from our process.
      * @param timeoutMs overrides the spec's auto-dismiss when > 0.
      */
+    @Synchronized
     fun post(
         id: Int,
         pkg: String,
@@ -55,10 +88,56 @@ class IslandPoster(private val context: Context, private val settings: Settings)
         sourceKey: String? = null,
         timeoutMs: Long = 0L,
     ) {
+        val timeout = if (timeoutMs > 0) timeoutMs else spec.autoDismissMs
+        val deadline = if (timeout > 0) System.currentTimeMillis() + timeout else 0L
+        publish(id, pkg, spec, source, sourceKey, deadline, locked = screenLocked || isLocked(), reposting = false)
+    }
+
+    /**
+     * The screen is locking ([locked] = true) or was unlocked: re-post every island whose card
+     * should appear or go. Adding a card is a plain update; removing one needs cancel + post,
+     * because HyperOS keeps a card that an update turns off.
+     */
+    @Synchronized
+    fun refreshCards(locked: Boolean) {
+        screenLocked = locked
+        val now = System.currentTimeMillis()
+        for ((id, p) in posted.entries.toList()) {
+            if (p.deadline in 1L..now) continue
+            if (wantsCard(p.pkg, p.source, locked) == p.card) continue
+            publish(id, p.pkg, p.spec, p.source, p.sourceKey, p.deadline, locked, reposting = true)
+        }
+    }
+
+    /** Whether an island of [pkg] gets its Liquid Glass card right now. */
+    private fun wantsCard(pkg: String, source: Notification?, locked: Boolean): Boolean =
+        LockscreenPolicy.allowsCard(pkg, source) &&
+            settings.lockscreenCards &&
+            settings.isLockscreenCardEnabled(pkg) &&
+            (locked || settings.showInShade)
+
+    private fun isLocked(): Boolean = try { keyguard?.isKeyguardLocked == true } catch (_: Exception) { false }
+
+    private fun publish(
+        id: Int,
+        pkg: String,
+        spec: IslandSpec,
+        source: Notification?,
+        sourceKey: String?,
+        deadline: Long,
+        locked: Boolean,
+        reposting: Boolean,
+    ) {
+        val showCard = wantsCard(pkg, source, locked)
+        // true -> false by update leaves the card in place: cancel first, then post without it.
+        val dropCard = posted[id]?.card == true && !showCard
+        // Re-posts caused by a lock change must not pop the island open.
+        val quiet = reposting || dropCard
+
         val island = HyperIslandNotification.Builder(context, "samukis_$pkg", spec.title)
-            .setEnableFloat(spec.popOnUpdate)
-            .setIslandFirstFloat(spec.expandFirst)
-            .setShowNotification(settings.showInShade)
+            .setEnableFloat(spec.popOnUpdate && !quiet)
+            .setIslandFirstFloat(spec.expandFirst && !quiet)
+            .setShowNotification(showCard)
             .setShowSmallIcon(false)
 
         // Avatar: the source's large icon if it sends one, else the source app's icon. In the collapsed
@@ -164,7 +243,7 @@ class IslandPoster(private val context: Context, private val settings: Settings)
         }
         island.setIslandConfig(highlightColor = accent)
 
-        val timeout = if (timeoutMs > 0) timeoutMs else spec.autoDismissMs
+        val timeout = if (deadline > 0) (deadline - System.currentTimeMillis()).coerceAtLeast(1L) else 0L
         val shadeText = listOfNotNull(spec.subtitle, spec.detail ?: spec.trailing, spec.highlight).joinToString(" · ").ifEmpty { null }
         val builder = Notification.Builder(context, App.CHANNEL_ISLAND)
             .setSmallIcon(R.drawable.ic_stat_island)
@@ -190,11 +269,55 @@ class IslandPoster(private val context: Context, private val settings: Settings)
         }
 
         val notification = builder.build()
-        notification.extras.putString("miui.focus.param", island.buildJsonParam())
+        val param = focusParam(island.buildJsonParam(), spec, showCard, quiet)
+        notification.extras.putString("miui.focus.param", param)
+        if (dropCard) {
+            onSelfCancel(id)
+            nm.cancel(id)
+        }
         nm.notify(id, notification)
+        posted[id] = Posted(pkg, spec, source, sourceKey, deadline, showCard)
     }
 
-    fun cancel(id: Int) = nm.cancel(id)
+    /**
+     * Writes the keys HyperOS 4 actually reads into `param_v2`, whatever ToolKit put elsewhere:
+     * `isShowNotification` (card or island only; ToolKit writes it at the root, where nobody reads
+     * it), `timeout` (minutes; SystemUI cancels the island itself), `updatable` (update in place),
+     * the AOD line, and `islandProperty = 1` (0 would also drop the card).
+     */
+    private fun focusParam(json: String, spec: IslandSpec, showCard: Boolean, quiet: Boolean): String = try {
+        val root = JSONObject(json)
+        val v2 = root.optJSONObject("param_v2") ?: JSONObject().also { root.put("param_v2", it) }
+        root.remove("isShowNotification")
+        v2.put("isShowNotification", showCard)
+        v2.put("timeout", spec.safetyTimeoutMin)
+        v2.put("updatable", true)
+        v2.put("aodTitle", spec.pillText ?: spec.title)
+        v2.put("aodPic", AOD_PIC)
+        v2.optJSONObject("param_island")?.put("islandProperty", 1)
+        if (quiet) {
+            v2.put("islandFirstFloat", false)
+            v2.put("enableFloat", false)
+        }
+        root.toString()
+    } catch (_: Exception) {
+        json
+    }
+
+    @Synchronized
+    fun cancel(id: Int) {
+        posted.remove(id)
+        nm.cancel(id)
+    }
+
+    /** HyperOS or the user removed island [id]: nothing to re-post on the next lock change. */
+    @Synchronized
+    fun forget(id: Int) {
+        posted.remove(id)
+    }
+
+    @Synchronized
+    fun forgetAll() = posted.clear()
 
     /** Posts a 20 s timer island so the user can confirm permissions without a real call. */
     fun postDemo() {
@@ -209,6 +332,7 @@ class IslandPoster(private val context: Context, private val settings: Settings)
             startTime = System.currentTimeMillis(),
             actions = listOf(IslandAction(ActionRole.HANGUP, context.getString(R.string.demo_dismiss), null, dismiss)),
             accentColor = "#5865F2",
+            safetyTimeoutMin = 1,
         )
         post(DEMO_ID, context.packageName, spec, null, sourceKey = null, timeoutMs = 20_000L)
     }
@@ -309,6 +433,9 @@ class IslandPoster(private val context: Context, private val settings: Settings)
 
     companion object {
         const val DEMO_ID = 7
+
+        /** HyperIsland ToolKit stores HyperPicture("avatar") under this key. */
+        private const val AOD_PIC = "miui.focus.pic_avatar"
 
         /** HyperOS action intent types: 1 = Activity, 2 = Broadcast, 3 = Service. */
         private const val ACTION_TYPE_ACTIVITY = 1

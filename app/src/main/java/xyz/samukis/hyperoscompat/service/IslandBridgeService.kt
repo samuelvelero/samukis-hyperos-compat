@@ -1,9 +1,13 @@
 package xyz.samukis.hyperoscompat.service
 
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
@@ -56,7 +60,8 @@ class IslandBridgeService : NotificationListenerService(),
     override fun onCreate() {
         super.onCreate()
         settings = Settings(this)
-        poster = IslandPoster(this, settings)
+        // Called while [active] is held (every poster call goes through it), so no lock-order issue.
+        poster = IslandPoster(this, settings) { id -> synchronized(active) { ourCancels.add(id) } }
         bridges = BridgeRegistry.all(this)
         bridgeByPackage = bridges.flatMap { b -> b.packages.map { it to b } }.toMap()
         reloadPrefs()
@@ -67,6 +72,7 @@ class IslandBridgeService : NotificationListenerService(),
     override fun onDestroy() {
         if (instance === this) instance = null
         settings.unregisterListener(this)
+        unregisterScreenReceiver()
         super.onDestroy()
     }
 
@@ -77,14 +83,70 @@ class IslandBridgeService : NotificationListenerService(),
             active.clear()
             firstSeen.clear()
             ourCancels.clear()
+            poster.forgetAll()
         }
         getSystemService(NotificationManager::class.java).cancelAll()
+        registerScreenReceiver()
         resync()
     }
 
     override fun onListenerDisconnected() {
         connected = false
+        unregisterScreenReceiver()
     }
+
+    // ---------------------------------------------------------------- lock screen cards
+
+    /**
+     * HyperOS 4 shows an island's Liquid Glass card on the lock screen *and* in the shade. When the
+     * user wants the card only while locked, it is added as the screen goes off (a plain update
+     * works) and removed on unlock (needs cancel + re-post, see IslandPoster.refreshCards).
+     * These broadcasts cannot be declared in the manifest. Events run in order on the main
+     * thread, so after a quick lock/unlock the last one wins.
+     */
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                // The keyguard may lock a few seconds later; the card must already be there.
+                Intent.ACTION_SCREEN_OFF -> refreshCards(locked = true)
+                Intent.ACTION_USER_PRESENT -> refreshCards(locked = false)
+                // Screen back on before the lock delay ran out: no USER_PRESENT will come.
+                Intent.ACTION_SCREEN_ON -> if (!keyguardLocked()) refreshCards(locked = false)
+            }
+        }
+    }
+    private var screenReceiverRegistered = false
+
+    private fun registerScreenReceiver() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        try {
+            registerReceiver(screenReceiver, filter, RECEIVER_NOT_EXPORTED)
+            screenReceiverRegistered = true
+        } catch (_: Exception) { }
+    }
+
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        try { unregisterReceiver(screenReceiver) } catch (_: Exception) { }
+        screenReceiverRegistered = false
+    }
+
+    /** The 20 s test island, posted by this poster so it also gains and loses its card. */
+    fun postDemo() = synchronized(active) { poster.postDemo() }
+
+    private fun refreshCards(locked: Boolean) {
+        synchronized(active) { poster.refreshCards(locked) }
+        if (inspector) NotificationLog.event(this, "lock screen cards: ${if (locked) "locking" else "unlocked"}")
+    }
+
+    private fun keyguardLocked(): Boolean = try {
+        getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+    } catch (_: Exception) { false }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         handlePosted(sbn ?: return)
@@ -98,6 +160,7 @@ class IslandBridgeService : NotificationListenerService(),
                 // HyperOS, a timeout or the user dismissed our island: forget it so the next source
                 // update can re-post it.
                 active.entries.removeIf { it.value.id == sbn.id }
+                poster.forget(sbn.id)
             }
             return
         }
@@ -286,6 +349,9 @@ class IslandBridgeService : NotificationListenerService(),
 
     override fun onSharedPreferenceChanged(sp: SharedPreferences?, key: String?) {
         reloadPrefs()
+        if (key == Settings.KEY_LOCK_CARDS || key == Settings.KEY_SHADE || key?.startsWith("lock_") == true) {
+            refreshCards(locked = keyguardLocked())
+        }
         // Drop islands of apps that were just disabled, or everything when paused.
         synchronized(active) {
             val it = active.entries.iterator()
