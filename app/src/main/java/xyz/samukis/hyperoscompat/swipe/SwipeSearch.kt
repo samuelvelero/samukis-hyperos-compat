@@ -35,13 +35,33 @@ object SwipeSearch {
 
     private class Key(val name: String, val table: String, val value: String)
 
-    private val keys = listOf(
+    private const val PULLDOWN = "com.miui.home.preferences.launcher_pulldown_gesture"
+
+    /**
+     * HyperOS 4's launcher (Flutter). Its swipe-down only opens Xiaomi's App Finder, as an overlay
+     * window that never asks for the global search activity, and only when the pull-down gesture
+     * is App Finder (`pull_down_global_search`); `no_action` kills the gesture. App Finder cannot
+     * be disabled, suspended-around or removed without root (tested Dec 2026). So on this launcher
+     * the pull-down setting is left to the user; swipe-up still goes through global search.
+     */
+    private const val HYPEROS4_LAUNCHER = "com.mi.android.globallauncher"
+
+    private val baseKeys = listOf(
         Key("search_global_search_activity", "secure", TARGET.flattenToString()),
         Key("QSB_SCROLL_ENTRANCE_STATUS", "system", "1"),
         Key("QSB_SCROLL_OPTION_STATUS", "system", "0"),
         Key("com.miui.home.preferences.launcher_slideup_gesture", "system", "global_search"),
-        Key("com.miui.home.preferences.launcher_pulldown_gesture", "system", "no_action"),
     )
+    private val pulldownKey = Key(PULLDOWN, "system", "no_action")
+
+    private fun keys(context: Context): List<Key> =
+        if (isHyperOs4Launcher(context)) baseKeys else baseKeys + pulldownKey
+
+    fun isHyperOs4Launcher(context: Context): Boolean = try {
+        val home = android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME)
+        context.packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName == HYPEROS4_LAUNCHER
+    } catch (_: Exception) { false }
 
     private var listening = false
     @Volatile private var busy = false
@@ -62,9 +82,16 @@ object SwipeSearch {
     fun targetInstalled(context: Context): Boolean =
         try { context.packageManager.getApplicationInfo(TARGET_PACKAGE, 0); true } catch (_: Exception) { false }
 
-    fun applied(context: Context): Boolean = keys.all { read(context, it) == it.value }
+    fun applied(context: Context): Boolean =
+        keys(context).all { read(context, it) == it.value } && !pulldownLeftBroken(context)
 
-    private fun pendingRestore(settings: Settings): Boolean = keys.any { settings.backup(it.name) != null }
+    /** HyperOS 4 launcher with our old `no_action` still in place and a value of the user's to restore. */
+    private fun pulldownLeftBroken(context: Context): Boolean =
+        isHyperOs4Launcher(context) && read(context, pulldownKey) == pulldownKey.value &&
+            Settings(context).backup(PULLDOWN) != null
+
+    private fun pendingRestore(settings: Settings): Boolean =
+        (baseKeys + pulldownKey).any { settings.backup(it.name) != null }
 
     fun state(context: Context): State {
         val settings = Settings(context)
@@ -101,7 +128,15 @@ object SwipeSearch {
     }
 
     private fun apply(context: Context, settings: Settings) {
-        for (k in keys) {
+        if (isHyperOs4Launcher(context)) {
+            // Undo what older versions wrote: give the user's pull-down gesture back.
+            val saved = settings.backup(PULLDOWN)
+            if (saved != null) {
+                if (read(context, pulldownKey) == pulldownKey.value) write(pulldownKey, saved.takeIf { it != NONE })
+                settings.setBackup(PULLDOWN, null)
+            }
+        }
+        for (k in keys(context)) {
             val current = read(context, k)
             if (current == k.value) continue
             // Remember what the user had, once, so switching off puts it back.
@@ -112,7 +147,7 @@ object SwipeSearch {
     }
 
     private fun restore(context: Context, settings: Settings) {
-        for (k in keys) {
+        for (k in baseKeys + pulldownKey) {
             val saved = settings.backup(k.name) ?: continue
             if (read(context, k) == k.value) write(k, saved.takeIf { it != NONE })
             settings.setBackup(k.name, null)
