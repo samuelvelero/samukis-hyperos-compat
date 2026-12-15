@@ -100,6 +100,12 @@ La instalada es la release firmada; `assembleDebug` instala aparte como `.debug`
 
 Casos mínimos: (a) isla nueva con el teléfono bloqueado → tarjeta; (b) desbloquear y volver a
 bloquear → la tarjeta sigue; (c) con el ajuste del panel apagado, al desbloquear la tarjeta se va del
-panel y queda la isla; (d) la app de origen retira su notificación → la tarjeta se va; (e)
-`adb shell am force-stop xyz.samukis.hyperoscompat` → la tarjeta se va sola al cumplirse el timeout;
-(f) Spotify sonando → solo su tarjeta de música.
+panel y queda la isla; (d) la app de origen retira su notificación → la tarjeta se va; (e) una isla con `timeout` corto
+desaparece sola al cumplirse aunque la app no la cancele (probado con `timeout: 1`: se fue entre 54 y
+64 s); (f) Spotify sonando → solo su tarjeta de música.
+
+Ojo con (e): `am force-stop` no sirve para probarlo, porque Android borra al instante las
+notificaciones de una app detenida y el listener se vuelve a levantar solo.
+
+Una release compilada en local sale como 0.0.1 y Android no la instala encima de una versión mayor:
+compila con `APP_VERSION_NAME=<versión>`.
