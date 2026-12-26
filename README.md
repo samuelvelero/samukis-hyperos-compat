@@ -17,6 +17,26 @@ Desde la 1.7.0 cada app tiene **una sola isla**, alimentada por todas sus notifi
 "sonando" a "en curso" en la misma isla, el aviso de Meet se convierte en la reunión, varias descargas
 de una app se agrupan con su progreso medio, y los avisos de un pedido actualizan la misma isla.
 
+## Editor de reglas
+
+Toca una app para elegir **qué sale en la isla y cómo se ve**. Hay dos tipos de reglas:
+
+- **Incluidas**: los momentos que la app ya reconoce (un viaje en curso, una llamada, una descarga...). Se pueden
+  apagar una a una y cambiarles el aspecto; con "Restaurar valores" vuelven a como venían.
+- **Tuyas**: se crean desde una notificación reciente de **cualquier app**, con "Elegir una notificación".
+  Las condiciones miran el título, el texto, el canal, los botones, si es fija o si tiene progreso, y sirven tanto
+  para mostrar una notificación como para que no salga.
+
+Las tuyas se prueban primero y en orden: gana la primera que coincide. En cada regla se eligen diseño, textos
+(fijos o con datos de la notificación, como `{título}` o `{minutos}`), color, imagen, botones, si se abre sola,
+cuánto dura y si deja tarjeta en la pantalla de bloqueo. La vista previa usa el mismo motor que el servicio, y
+"Probar" manda la isla de verdad. Sin tocar nada, todo se comporta como antes.
+
+Las notificaciones recientes solo se guardan en memoria. La que eliges para una regla se guarda con ella, en el
+teléfono, para poder dibujar la vista previa.
+
+## Cómo funciona
+
 Cada app es un traductor pequeño en `bridge/`. Las palabras clave que reconocen botones y
 estados están en `res/values/arrays.xml`, en español e inglés.
 
@@ -95,8 +115,12 @@ El workflow `Release` compila, firma y publica el APK en GitHub Releases. Los se
 
 ### Agregar otra app
 
-Implementa `AppBridge` (ver `bridge/discord/DiscordBridge.kt`), regístralo en `BridgeRegistry`
-y añade su paquete al bloque `<queries>` del manifiesto.
+Para una notificación suelta basta con una regla desde la app. Si hace falta interpretar varias notificaciones
+como una sola sesión, implementa `AppBridge` (ver `bridge/rides/UberBridge.kt`), declara sus momentos en `scenes`
+(`bridge/Scene.kt`), regístralo en `BridgeRegistry` y añade su paquete al bloque `<queries>` del manifiesto.
+
+El modelo, el motor y el guardado de las reglas están en `rules/`; las pantallas, en `ui/rules/`.
+`./gradlew :app:testDebugUnitTest` prueba las condiciones, los textos y el guardado.
 
 ## Licencia
 
