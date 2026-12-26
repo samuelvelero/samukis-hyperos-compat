@@ -39,6 +39,11 @@ class Settings(context: Context) {
         get() = sp.getBoolean(KEY_SHADE, true)
         set(value) = sp.edit { putBoolean(KEY_SHADE, value) }
 
+    /** The user's island rules, as written by RuleStore. */
+    var rulesJson: String?
+        get() = sp.getString(KEY_RULES, null)
+        set(value) = sp.edit { putString(KEY_RULES, value) }
+
     /** Master switch, also driven by the Quick Settings tile. */
     var paused: Boolean
         get() = sp.getBoolean(KEY_PAUSED, false)
@@ -69,6 +74,7 @@ class Settings(context: Context) {
         const val KEY_INSPECTOR = "inspector"
         const val KEY_SHADE = "show_in_shade"
         const val KEY_LOCK_CARDS = "lockscreen_cards"
+        const val KEY_RULES = "rules"
         const val KEY_PAUSED = "paused"
         const val KEY_DND = "respect_dnd"
         const val KEY_SWIPE_SEARCH = "swipe_search"

@@ -16,7 +16,9 @@ import xyz.samukis.hyperoscompat.bridge.BridgeCategory
 import xyz.samukis.hyperoscompat.bridge.IslandKind
 import xyz.samukis.hyperoscompat.bridge.IslandSpec
 import xyz.samukis.hyperoscompat.bridge.Notif
+import xyz.samukis.hyperoscompat.bridge.Scene
 import xyz.samukis.hyperoscompat.bridge.SessionBridge
+import xyz.samukis.hyperoscompat.bridge.Var
 
 /**
  * Generic voice/video call translator, one island per app: ringing (answer / decline) and in-call
@@ -40,6 +42,8 @@ open class CallBridge(
     /** A call (ringing or connected) owns the island: extras like reminders must not replace it. */
     protected var callActive = false
         private set
+
+    override val scenes: List<Scene> = listOf(Scene.CALL_INCOMING, Scene.CALL_ONGOING)
 
     override val staleMs: Long = 12 * 60 * 60_000L
 
@@ -75,6 +79,7 @@ open class CallBridge(
             connectedAt = 0L
             IslandSpec(
                 kind = IslandKind.INCOMING,
+                scene = Scene.CALL_INCOMING,
                 title = title.ifEmpty { appName },
                 subtitle = str(R.string.call_incoming),
                 trailing = str(R.string.call_incoming),
@@ -86,6 +91,8 @@ open class CallBridge(
             if (connectedAt == 0L) connectedAt = now
             IslandSpec(
                 kind = IslandKind.TIMER,
+                scene = Scene.CALL_ONGOING,
+                vars = mapOf(Var.CALL to title),
                 title = title.ifEmpty { appName },
                 subtitle = subtitle ?: str(R.string.call_ongoing),
                 startTime = if (x.chrono && x.whenMs > 0) x.whenMs else connectedAt,

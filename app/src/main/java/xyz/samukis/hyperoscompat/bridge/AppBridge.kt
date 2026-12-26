@@ -27,6 +27,8 @@ interface AppBridge {
     /** True once the translator has been verified against real notifications on a device. */
     val tested: Boolean
     val accentColor: String
+    /** The moments this translator recognises; each is a built-in rule the user can edit. */
+    val scenes: List<Scene>
 
     /**
      * @param firstSeen millis when this notification key was first observed; useful as a fallback

@@ -2,6 +2,7 @@ package xyz.samukis.hyperoscompat.bridge
 
 import android.app.Notification
 import android.service.notification.StatusBarNotification
+import xyz.samukis.hyperoscompat.rules.Snapshot
 
 /** A source notification parsed once: texts, flags, and its actions classified into roles. */
 class Notif(val sbn: StatusBarNotification, kw: Keywords) {
@@ -43,6 +44,12 @@ class Notif(val sbn: StatusBarNotification, kw: Keywords) {
     }
 
     fun has(role: ActionRole) = role in roles
+
+    /** What the user's rules are matched against. */
+    val snap: Snapshot by lazy { Snapshot.of(sbn) }
+
+    /** Every button an island could carry (all but quick replies, which need a text field). */
+    fun usable(): List<IslandAction> = actions.indices.filter { actions[it].remoteInputs?.isNotEmpty() != true }.map(::action)
 
     private fun action(i: Int) = IslandAction(roles[i], actions[i].title ?: "", null, actions[i].actionIntent, sourceIndex = i)
 

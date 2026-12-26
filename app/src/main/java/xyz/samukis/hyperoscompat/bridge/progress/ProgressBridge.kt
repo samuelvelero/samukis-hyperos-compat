@@ -13,8 +13,10 @@ import xyz.samukis.hyperoscompat.bridge.IslandAction
 import xyz.samukis.hyperoscompat.bridge.IslandKind
 import xyz.samukis.hyperoscompat.bridge.IslandSpec
 import xyz.samukis.hyperoscompat.bridge.Notif
+import xyz.samukis.hyperoscompat.bridge.Scene
 import xyz.samukis.hyperoscompat.bridge.SessionBridge
 import xyz.samukis.hyperoscompat.bridge.Text
+import xyz.samukis.hyperoscompat.bridge.Var
 
 /**
  * Uploads and downloads for any app: Drive, Photos, Mi Cloud, Play Store, Instagram story posts.
@@ -42,6 +44,8 @@ class ProgressBridge(
 
     /** Source notification key -> transfer, in arrival order. */
     private val transfers = LinkedHashMap<String, Transfer>()
+
+    override val scenes = listOf(Scene.TRANSFER, Scene.TRANSFERS)
 
     override val staleMs: Long = 2 * 60 * 60_000L
 
@@ -93,6 +97,8 @@ class ProgressBridge(
 
     private fun single(t: Transfer) = IslandSpec(
         kind = IslandKind.PROGRESS,
+        scene = Scene.TRANSFER,
+        vars = mapOf(Var.TITLE to t.title, Var.TEXT to t.detail.orEmpty(), Var.PERCENT to t.percent?.toString().orEmpty()),
         title = t.title,
         subtitle = t.detail,
         progress = t.percent,
@@ -107,6 +113,8 @@ class ProgressBridge(
         val avg = if (known.isEmpty()) null else known.sum() / known.size
         return IslandSpec(
             kind = IslandKind.PROGRESS,
+            scene = Scene.TRANSFERS,
+            vars = mapOf(Var.COUNT to all.size.toString(), Var.PERCENT to avg?.toString().orEmpty()),
             title = str(R.string.transfers_count, all.size),
             subtitle = all.last().title,
             progress = avg,

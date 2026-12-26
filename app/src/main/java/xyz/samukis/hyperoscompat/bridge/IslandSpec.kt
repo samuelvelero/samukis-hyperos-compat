@@ -77,7 +77,23 @@ class IslandSpec(
         IslandKind.PROGRESS -> 60
         IslandKind.STATUS -> 180
     },
+    /** The moment this island is about, set by translators; picks the built-in rule that applies. */
+    val scene: Scene? = null,
+    /** Values the translator worked out, offered to the user's own texts. */
+    val vars: Map<Var, String> = emptyMap(),
+    /** Still shown while Do Not Disturb is respected. */
+    val allowInDnd: Boolean = scene?.isCall == true,
+    /** False: this island never gets a lock screen card. */
+    val lockCard: Boolean = true,
+    /** The rule that produced this look. */
+    val ruleId: String? = null,
 ) {
+    fun withSafetyTimeout(minutes: Int) = IslandSpec(
+        kind, title, subtitle, startTime, progress, trailing, highlight, pillText, detail, progressGlyph, progressEndGlyph,
+        actions, avatar, sidePicture, sidePictureId, accentColor, expandFirst, popOnUpdate, autoDismissMs, minutes,
+        scene, vars, allowInDnd, lockCard, ruleId,
+    )
+
     /** Cheap fingerprint so identical updates from the source app are skipped. */
     fun contentHash(): Int {
         var h = kind.ordinal
@@ -93,6 +109,9 @@ class IslandSpec(
         h = h * 31 + popOnUpdate.hashCode()
         h = h * 31 + (avatar != null).hashCode()
         h = h * 31 + (sidePictureId?.hashCode() ?: 0)
+        h = h * 31 + accentColor.hashCode()
+        h = h * 31 + lockCard.hashCode()
+        h = h * 31 + (ruleId?.hashCode() ?: 0)
         for (a in actions) {
             h = h * 31 + a.role.ordinal
             h = h * 31 + a.title.toString().hashCode()

@@ -104,14 +104,14 @@ class IslandPoster(
         val now = System.currentTimeMillis()
         for ((id, p) in posted.entries.toList()) {
             if (p.deadline in 1L..now) continue
-            if (wantsCard(p.pkg, p.source, locked) == p.card) continue
+            if (wantsCard(p.pkg, p.spec, p.source, locked) == p.card) continue
             publish(id, p.pkg, p.spec, p.source, p.sourceKey, p.deadline, locked, reposting = true)
         }
     }
 
     /** Whether an island of [pkg] gets its Liquid Glass card right now. */
-    private fun wantsCard(pkg: String, source: Notification?, locked: Boolean): Boolean =
-        LockscreenPolicy.allowsCard(pkg, source) &&
+    private fun wantsCard(pkg: String, spec: IslandSpec, source: Notification?, locked: Boolean): Boolean =
+        spec.lockCard && LockscreenPolicy.allowsCard(pkg, source) &&
             settings.lockscreenCards &&
             settings.isLockscreenCardEnabled(pkg) &&
             (locked || settings.showInShade)
@@ -128,13 +128,15 @@ class IslandPoster(
         locked: Boolean,
         reposting: Boolean,
     ) {
-        val showCard = wantsCard(pkg, source, locked)
+        val showCard = wantsCard(pkg, spec, source, locked)
         // true -> false by update leaves the card in place: cancel first, then post without it.
         val dropCard = posted[id]?.card == true && !showCard
         // Re-posts caused by a lock change must not pop the island open.
         val quiet = reposting || dropCard
 
-        val island = HyperIslandNotification.Builder(context, "samukis_$pkg", spec.title)
+        // The user's own rules get islands of their own next to the app's session island.
+        val business = if (spec.scene == null && spec.ruleId != null) "samukis_${pkg}_${spec.ruleId}" else "samukis_$pkg"
+        val island = HyperIslandNotification.Builder(context, business, spec.title)
             .setEnableFloat(spec.popOnUpdate && !quiet)
             .setIslandFirstFloat(spec.expandFirst && !quiet)
             .setShowNotification(showCard)
@@ -151,9 +153,9 @@ class IslandPoster(
         spec.actions.forEachIndexed { i, a ->
             // The glyph is part of the key so HyperOS cannot reuse a cached icon when a toggle flips.
             val key = "act${i}_${a.iconRes}_${a.role.ordinal}"
-            val bg = a.bgColor ?: colorFor(a.role)
+            val bg = a.bgColor ?: IslandStyle.colorFor(a.role)
             // Always our own round glyph: with an icon HyperOS draws a circular button, not a text pill.
-            val icon = roundIcon(if (a.iconRes != 0) a.iconRes else glyphFor(a.role), bg)
+            val icon = roundIcon(if (a.iconRes != 0) a.iconRes else IslandStyle.glyphFor(a.role), bg)
             val (intent, type) = routes[i]
             island.addAction(
                 HyperAction(
@@ -194,14 +196,14 @@ class IslandPoster(
                 island.setBaseInfo(
                     title = spec.title,
                     content = spec.subtitle ?: spec.trailing.orEmpty(),
-                    subContent = if (spec.subtitle != null) spec.trailing else null,
+                    subContent = if (spec.subtitle != null) spec.trailing?.ifEmpty { null } else null,
                     pictureKey = picKey,
                     actionKeys = keys,
                 )
                 val p = spec.progress
                 if (p != null) {
                     island.setProgressBar(p, accent)
-                    island.setBigIslandProgressCircle(picKey, "", p, accent, isCCW = true)
+                    island.setBigIslandProgressCircle(picKey, spec.pillText.orEmpty(), p, accent, isCCW = true)
                     island.setSmallIslandCircularProgress(picKey, p, accent, isCCW = true)
                 } else {
                     island.setBigIslandInfo(
@@ -215,10 +217,10 @@ class IslandPoster(
                 island.setBaseInfo(
                     title = spec.title,
                     content = spec.subtitle.orEmpty(),
-                    subContent = spec.detail ?: spec.trailing,
+                    subContent = (spec.detail ?: spec.trailing)?.ifEmpty { null },
                     specialTitle = spec.highlight,
                     colorSpecialBg = accent,
-                    colorSpecialTitle = if (accent.equals("#FFFFFF", ignoreCase = true)) "#000000" else "#FFFFFF",
+                    colorSpecialTitle = IslandStyle.onColor(accent),
                     pictureKey = picKey,
                     actionKeys = keys,
                 )
@@ -244,7 +246,7 @@ class IslandPoster(
         island.setIslandConfig(highlightColor = accent)
 
         val timeout = if (deadline > 0) (deadline - System.currentTimeMillis()).coerceAtLeast(1L) else 0L
-        val shadeText = listOfNotNull(spec.subtitle, spec.detail ?: spec.trailing, spec.highlight).joinToString(" · ").ifEmpty { null }
+        val shadeText = listOfNotNull(spec.subtitle, spec.detail ?: spec.trailing, spec.highlight).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { null }
         val builder = Notification.Builder(context, App.CHANNEL_ISLAND)
             .setSmallIcon(R.drawable.ic_stat_island)
             .setContentTitle(spec.title)
@@ -264,7 +266,7 @@ class IslandPoster(
         if (timeout > 0) builder.setTimeoutAfter(timeout)
         source?.contentIntent?.let { builder.setContentIntent(it) }
         spec.actions.forEachIndexed { i, a ->
-            val glyph = Icon.createWithResource(context, if (a.iconRes != 0) a.iconRes else glyphFor(a.role))
+            val glyph = Icon.createWithResource(context, if (a.iconRes != 0) a.iconRes else IslandStyle.glyphFor(a.role))
             builder.addAction(Notification.Action.Builder(glyph, a.title, routes[i].first).build())
         }
 
@@ -292,7 +294,7 @@ class IslandPoster(
         v2.put("isShowNotification", showCard)
         v2.put("timeout", spec.safetyTimeoutMin)
         v2.put("updatable", true)
-        v2.put("aodTitle", spec.pillText ?: spec.title)
+        v2.put("aodTitle", spec.pillText?.ifEmpty { null } ?: spec.title)
         v2.put("aodPic", AOD_PIC)
         v2.optJSONObject("param_island")?.put("islandProperty", 1)
         if (quiet) {
@@ -318,6 +320,9 @@ class IslandPoster(
 
     @Synchronized
     fun forgetAll() = posted.clear()
+
+    /** Shows [spec] for 20 s, so the user can see a rule on the real island. Its buttons only close it. */
+    fun postTrial(pkg: String, spec: IslandSpec) = post(DEMO_ID, pkg, spec, null, sourceKey = null, timeoutMs = 20_000L)
 
     /** Posts a 20 s timer island so the user can confirm permissions without a real call. */
     fun postDemo() {
@@ -362,29 +367,6 @@ class IslandPoster(
         IslandKind.INCOMING, IslandKind.TIMER -> Notification.CATEGORY_CALL
         IslandKind.PROGRESS -> Notification.CATEGORY_PROGRESS
         IslandKind.STATUS -> Notification.CATEGORY_STATUS
-    }
-
-    private fun colorFor(role: ActionRole) = when (role) {
-        ActionRole.DECLINE, ActionRole.HANGUP, ActionRole.CANCEL -> "#FF3B30"
-        ActionRole.ANSWER, ActionRole.JOIN, ActionRole.CALL -> "#34C759"
-        ActionRole.UNMUTE -> "#FF9F0A" // currently muted: warm so it stands out
-        else -> "#3A3A3C"
-    }
-
-    private fun glyphFor(role: ActionRole) = when (role) {
-        ActionRole.DECLINE, ActionRole.HANGUP -> R.drawable.ic_call_end
-        ActionRole.ANSWER, ActionRole.CALL -> R.drawable.ic_call
-        ActionRole.JOIN -> R.drawable.ic_videocam
-        ActionRole.MUTE -> R.drawable.ic_mic
-        ActionRole.UNMUTE -> R.drawable.ic_mic_off
-        ActionRole.CAMERA -> R.drawable.ic_videocam
-        ActionRole.SPEAKER -> R.drawable.ic_speaker
-        ActionRole.CANCEL -> R.drawable.ic_close
-        ActionRole.PAUSE -> R.drawable.ic_pause
-        ActionRole.RESUME -> R.drawable.ic_play
-        ActionRole.SHARE -> R.drawable.ic_share
-        ActionRole.MESSAGE -> R.drawable.ic_chat
-        ActionRole.DEAFEN, ActionRole.OTHER -> R.drawable.ic_stat_island
     }
 
     /** Registers a white glyph picture under [key]; null when there is no glyph. */

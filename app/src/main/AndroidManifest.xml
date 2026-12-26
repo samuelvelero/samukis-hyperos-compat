@@ -8,8 +8,13 @@
     <!-- Swipe-to-search (swipe/) writes launcher settings through Shizuku when switched on or off. -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
-    <!-- Only the apps we bridge. Avoids QUERY_ALL_PACKAGES. -->
+    <!-- The apps we bridge, plus any app with a launcher icon so the user can write rules for it.
+         Avoids QUERY_ALL_PACKAGES. -->
     <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.tk.quicksearch" />
         <package android:name="com.discord" />
@@ -55,6 +60,21 @@
             android:exported="true"
             android:label="@string/inspector_title"
             android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.rules.AppRulesActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.rules.PickNotificationActivity"
+            android:exported="false"
+            android:parentActivityName=".ui.MainActivity" />
+
+        <activity
+            android:name=".ui.rules.RuleEditorActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- Event-driven: the system wakes this only when a notification changes. -->
         <service

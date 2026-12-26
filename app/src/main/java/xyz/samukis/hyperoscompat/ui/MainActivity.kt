@@ -37,8 +37,15 @@ import xyz.samukis.hyperoscompat.databinding.ItemCheckBinding
 import xyz.samukis.hyperoscompat.databinding.ItemSectionBinding
 import xyz.samukis.hyperoscompat.island.IslandPoster
 import xyz.samukis.hyperoscompat.prefs.Settings
+import xyz.samukis.hyperoscompat.rules.RuleEngine
+import xyz.samukis.hyperoscompat.rules.RuleSet
+import xyz.samukis.hyperoscompat.rules.RuleStore
 import xyz.samukis.hyperoscompat.service.IslandBridgeService
 import xyz.samukis.hyperoscompat.swipe.SwipeSearch
+import xyz.samukis.hyperoscompat.ui.rules.AppRulesActivity
+import xyz.samukis.hyperoscompat.ui.rules.PickNotificationActivity
+import xyz.samukis.hyperoscompat.ui.rules.appIcon
+import xyz.samukis.hyperoscompat.ui.rules.titleText
 import rikka.shizuku.Shizuku
 import com.google.android.material.R as MR
 
@@ -77,7 +84,7 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        setupApps()
+        b.btnPickNotification.setOnClickListener { startActivity(PickNotificationActivity.intent(this)) }
         setupSwipeSearch()
         setupDiagnostics()
         try { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) } catch (_: Throwable) {}
@@ -97,6 +104,8 @@ class MainActivity : AppCompatActivity() {
         ensureServiceBound()
         SwipeSearch.ensure(this)
         refreshSwipe()
+        // Rules may have changed while the user was in the editor.
+        setupApps()
     }
 
     override fun onPause() {
@@ -311,6 +320,8 @@ class MainActivity : AppCompatActivity() {
         val inflater = LayoutInflater.from(this)
         b.appsContainer.removeAllViews()
         val bridges = BridgeRegistry.all(this)
+        val rules = RuleStore(settings).load()
+        setupOwnApps(inflater, rules, bridges.mapTo(HashSet()) { it.packageName })
         for (category in BridgeCategory.entries) {
             val group = bridges.filter { it.category == category }
             if (group.isEmpty()) continue
@@ -319,12 +330,38 @@ class MainActivity : AppCompatActivity() {
             // Installed apps first; the rest stay visible so the user knows what else is supported.
             val ordered = group.sortedBy { if (installedPackage(it) == null) 1 else 0 }
             ordered.forEachIndexed { i, bridge ->
-                bindAppRow(ItemAppBinding.inflate(inflater, card.rows, true), bridge, last = i == ordered.lastIndex)
+                bindAppRow(ItemAppBinding.inflate(inflater, card.rows, true), bridge, rules, last = i == ordered.lastIndex)
             }
         }
     }
 
-    private fun bindAppRow(row: ItemAppBinding, bridge: AppBridge, last: Boolean) {
+    /** Apps that are here only because the user wrote a rule for them. */
+    private fun setupOwnApps(inflater: LayoutInflater, rules: RuleSet, supported: Set<String>) {
+        val own = rules.customPackages.filter { it !in supported }
+        if (own.isEmpty()) return
+        val engine = RuleEngine(this, rules)
+        ItemSectionBinding.inflate(inflater, b.appsContainer, true).title.setText(R.string.cat_yours)
+        val card = ItemAppGroupBinding.inflate(inflater, b.appsContainer, true)
+        own.sortedBy { engine.nameOf(it).lowercase() }.forEachIndexed { i, pkg ->
+            val row = ItemAppBinding.inflate(inflater, card.rows, true)
+            row.name.text = engine.nameOf(pkg)
+            row.detail.text = rules.custom(pkg).joinToString { it.titleText(this) }
+            row.icon.setImageDrawable(appIcon(pkg))
+            row.badge.visibility = View.GONE
+            row.divider.visibility = if (i == own.lastIndex) View.GONE else View.VISIBLE
+            row.toggle.isChecked = settings.isAppEnabled(pkg)
+            row.toggle.setOnCheckedChangeListener { _, checked -> settings.setAppEnabled(pkg, checked) }
+            opensRules(row, pkg)
+        }
+    }
+
+    private fun opensRules(row: ItemAppBinding, pkg: String) {
+        row.main.contentDescription = null
+        row.main.setOnClickListener { startActivity(AppRulesActivity.intent(this, pkg)) }
+        row.toggle.contentDescription = row.name.text
+    }
+
+    private fun bindAppRow(row: ItemAppBinding, bridge: AppBridge, rules: RuleSet, last: Boolean) {
         val pkg = installedPackage(bridge)
         row.name.setText(bridge.nameRes)
         row.divider.visibility = if (last) View.GONE else View.VISIBLE
@@ -341,7 +378,10 @@ class MainActivity : AppCompatActivity() {
 
         if (pkg != null) {
             row.icon.setImageDrawable(packageManager.getApplicationIcon(pkg))
-            row.detail.setText(bridge.descriptionRes)
+            val changed = rules.stored.count { it.pkg == bridge.packageName }
+            row.detail.text = getString(bridge.descriptionRes) +
+                if (changed > 0) " · " + getString(R.string.rules_count_changed, changed) else ""
+            opensRules(row, bridge.packageName)
             row.root.alpha = 1f
             row.toggle.isEnabled = true
             row.toggle.isChecked = settings.isAppEnabled(bridge.packageName)

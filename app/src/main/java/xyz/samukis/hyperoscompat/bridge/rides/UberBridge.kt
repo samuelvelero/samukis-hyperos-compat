@@ -15,7 +15,9 @@ import xyz.samukis.hyperoscompat.bridge.BridgeCategory
 import xyz.samukis.hyperoscompat.bridge.IslandKind
 import xyz.samukis.hyperoscompat.bridge.IslandSpec
 import xyz.samukis.hyperoscompat.bridge.Notif
+import xyz.samukis.hyperoscompat.bridge.Scene
 import xyz.samukis.hyperoscompat.bridge.Text
+import xyz.samukis.hyperoscompat.bridge.Var
 
 /**
  * Uber rider app: exactly one island per ride, driven by Uber's live (ongoing) trip notification.
@@ -41,7 +43,11 @@ class UberBridge(context: Context) : SessionBridge(
     category = BridgeCategory.TRANSPORT,
     accentColor = "#FFFFFF",
 ) {
-    private enum class Phase { SEARCHING, PICKUP, ARRIVED, TRIP }
+    private enum class Phase(val scene: Scene) {
+        SEARCHING(Scene.RIDE_SEARCHING), PICKUP(Scene.RIDE_PICKUP), ARRIVED(Scene.RIDE_ARRIVED), TRIP(Scene.RIDE_TRIP),
+    }
+
+    override val scenes = Phase.entries.map { it.scene }
 
     // ---- What we know about the current ride, from the live notification and Uber's pushes.
     private var pin: String? = null
@@ -131,6 +137,15 @@ class UberBridge(context: Context) : SessionBridge(
 
         return IslandSpec(
             kind = IslandKind.STATUS,
+            scene = next.scene,
+            vars = mapOf(
+                Var.PIN to pin.orEmpty(),
+                Var.PLATE to plate.orEmpty(),
+                Var.VEHICLE to vehicle.orEmpty(),
+                Var.MINUTES to eta?.toString().orEmpty(),
+                Var.CLOCK to clockText.orEmpty(),
+                Var.DESTINATION to (if (next == Phase.TRIP) content.orEmpty().takeIf { it != vehicle }.orEmpty() else ""),
+            ),
             safetyTimeoutMin = 180,
             title = title,
             subtitle = content,

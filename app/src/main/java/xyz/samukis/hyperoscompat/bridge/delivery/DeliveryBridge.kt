@@ -11,8 +11,10 @@ import xyz.samukis.hyperoscompat.bridge.BridgeCategory
 import xyz.samukis.hyperoscompat.bridge.IslandKind
 import xyz.samukis.hyperoscompat.bridge.IslandSpec
 import xyz.samukis.hyperoscompat.bridge.Notif
+import xyz.samukis.hyperoscompat.bridge.Scene
 import xyz.samukis.hyperoscompat.bridge.SessionBridge
 import xyz.samukis.hyperoscompat.bridge.Text
+import xyz.samukis.hyperoscompat.bridge.Var
 
 /**
  * Food delivery (PedidosYa, Rappi), one island per order:
@@ -34,6 +36,8 @@ class DeliveryBridge(
     private var etaAt = 0L
     /** The island is owned by a persistent tracking notification. */
     private var trackedByOngoing = false
+
+    override val scenes = listOf(Scene.ORDER, Scene.ORDER_DONE)
 
     override val staleMs: Long = 3 * 60 * 60_000L
 
@@ -66,6 +70,8 @@ class DeliveryBridge(
 
         val spec = IslandSpec(
             kind = IslandKind.STATUS,
+            scene = if (done) Scene.ORDER_DONE else Scene.ORDER,
+            vars = if (minutesLeft != null) mapOf(Var.MINUTES to minutesLeft.toString()) else emptyMap(),
             safetyTimeoutMin = 150,
             title = x.title.ifEmpty { appName },
             subtitle = x.text.ifEmpty { null },

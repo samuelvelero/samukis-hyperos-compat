@@ -1,6 +1,7 @@
 package xyz.samukis.hyperoscompat.service
 
 import android.app.KeyguardManager
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -14,21 +15,23 @@ import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import xyz.samukis.hyperoscompat.bridge.ActionRole
-import xyz.samukis.hyperoscompat.bridge.AppBridge
-import xyz.samukis.hyperoscompat.bridge.BridgeRegistry
-import xyz.samukis.hyperoscompat.bridge.IslandKind
 import xyz.samukis.hyperoscompat.bridge.IslandSpec
 import xyz.samukis.hyperoscompat.inspector.NotificationLog
 import xyz.samukis.hyperoscompat.island.IslandPoster
 import xyz.samukis.hyperoscompat.prefs.Settings
+import xyz.samukis.hyperoscompat.rules.RecentNotifications
+import xyz.samukis.hyperoscompat.rules.RuleEngine
+import xyz.samukis.hyperoscompat.rules.RuleStore
+import xyz.samukis.hyperoscompat.rules.Snapshot
 
 /**
  * The whole runtime. Android binds this once and calls us only when a notification is posted,
  * updated or removed, so idle cost is zero: no foreground service, no polling, no wake locks.
- * Every callback starts with a package check so unrelated notifications cost one map lookup.
+ * Notifications no rule is interested in cost one in-memory snapshot (for the rule editor's list).
  *
- * Islands are indexed by an *island key* chosen by the bridge ([AppBridge.islandKeyFor]). Session
- * bridges map every notification of an app to one key, so several notifications feed one island.
+ * What gets an island, and how it looks, is decided by [RuleEngine]. Islands are indexed by the
+ * *island key* it returns: one per app session for built-in rules, so several notifications feed one
+ * island, and one per rule (or per notification) for the user's own.
  * The notification that produced the island's current content is its *owner* (used for buttons).
  */
 class IslandBridgeService : NotificationListenerService(),
@@ -36,18 +39,19 @@ class IslandBridgeService : NotificationListenerService(),
 
     private lateinit var settings: Settings
     private lateinit var poster: IslandPoster
-    private lateinit var bridges: List<AppBridge>
-    /** Source package -> bridge (a bridge may serve several packages). */
-    private lateinit var bridgeByPackage: Map<String, AppBridge>
+    private lateinit var engine: RuleEngine
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /** Source packages whose bridge is switched on. */
+    /** Source packages with rules and switched on. */
     @Volatile private var enabled: Set<String> = emptySet()
     @Volatile private var inspector = false
     @Volatile private var paused = false
     @Volatile private var respectDnd = false
 
-    private class Active(val id: Int, val hash: Int, val pkg: String, val spec: IslandSpec, val sourceKey: String)
+    /** @param custom made by one of the user's own rules, so it lives apart from the app's session island. */
+    private class Active(
+        val id: Int, val hash: Int, val pkg: String, val spec: IslandSpec, val sourceKey: String, val custom: Boolean,
+    )
 
     /** Island key -> our island. Guarded by itself. */
     private val active = HashMap<String, Active>()
@@ -62,8 +66,7 @@ class IslandBridgeService : NotificationListenerService(),
         settings = Settings(this)
         // Called while [active] is held (every poster call goes through it), so no lock-order issue.
         poster = IslandPoster(this, settings) { id -> synchronized(active) { ourCancels.add(id) } }
-        bridges = BridgeRegistry.all(this)
-        bridgeByPackage = bridges.flatMap { b -> b.packages.map { it to b } }.toMap()
+        engine = RuleEngine(this, RuleStore(settings).load())
         reloadPrefs()
         settings.registerListener(this)
         instance = this
@@ -139,6 +142,14 @@ class IslandBridgeService : NotificationListenerService(),
     /** The 20 s test island, posted by this poster so it also gains and loses its card. */
     fun postDemo() = synchronized(active) { poster.postDemo() }
 
+    /** Shows what a rule being edited would look like, for 20 s. */
+    fun postTrial(pkg: String, spec: IslandSpec) = synchronized(active) { poster.postTrial(pkg, spec) }
+
+    /** Source notification key -> rule behind the island it is on right now. */
+    fun rulesInUse(): Map<String, String> = synchronized(active) {
+        active.values.mapNotNull { a -> a.spec.ruleId?.let { a.sourceKey to it } }.toMap()
+    }
+
     private fun refreshCards(locked: Boolean) {
         synchronized(active) { poster.refreshCards(locked) }
         if (inspector) NotificationLog.event(this, "lock screen cards: ${if (locked) "locking" else "unlocked"}")
@@ -164,20 +175,20 @@ class IslandBridgeService : NotificationListenerService(),
             }
             return
         }
-        val bridge = bridgeByPackage[sbn.packageName] ?: return
-        bridge.onRemoved(sbn)
+        if (!engine.handles(sbn.packageName)) return
+        val bridge = engine.bridgeFor(sbn.packageName)
+        bridge?.onRemoved(sbn)
         if (inspector) NotificationLog.event(this, "REMOVED ${sbn.key} reason=$reason")
-        val ikey = bridge.islandKeyFor(sbn)
-        val owned = synchronized(active) { active[ikey]?.sourceKey == sbn.key }
-        if (owned) {
+        val owned = synchronized(active) { active.filterValues { it.sourceKey == sbn.key }.keys.toList() }
+        if (owned.isNotEmpty()) {
             // Apps often swap one notification for another (ringing -> in call). Wait a moment so
             // the replacement can take the island over in place instead of the island blinking.
             mainHandler.postDelayed({
                 synchronized(active) {
-                    if (active[ikey]?.sourceKey == sbn.key) releaseOwner(bridge, ikey, sbn.key, sbn.packageName)
+                    for (ikey in owned) if (active[ikey]?.sourceKey == sbn.key) releaseOwner(ikey, sbn.key, sbn.packageName)
                 }
             }, HANDOVER_MS)
-        } else if (bridge.takeRefreshRequest()) {
+        } else if (bridge?.takeRefreshRequest() == true) {
             // A non-owner went away but changed the session (e.g. one of several transfers ended).
             refreshPackage(sbn.packageName, sbn.key)
         }
@@ -190,13 +201,23 @@ class IslandBridgeService : NotificationListenerService(),
     private fun handlePosted(sbn: StatusBarNotification, fromRefresh: Boolean = false) {
         val pkg = sbn.packageName
         if (pkg == packageName) return
-        val bridge = bridgeByPackage[pkg] ?: return
+        if (!fromRefresh) remember(sbn)
         if (pkg !in enabled || paused) return
         if (inspector && !fromRefresh) NotificationLog.record(this, sbn)
 
-        synchronized(active) { applyLocked(bridge, sbn, pkg) }
+        synchronized(active) { applyLocked(sbn, pkg) }
         // e.g. Uber: a push carried the PIN, so the live ride island is rebuilt with it.
-        if (bridge.takeRefreshRequest() && !fromRefresh) refreshPackage(pkg, sbn.key)
+        if (engine.bridgeFor(pkg)?.takeRefreshRequest() == true && !fromRefresh) refreshPackage(pkg, sbn.key)
+    }
+
+    /** Keeps the notification at hand for "choose a notification" in the rule editor. */
+    private fun remember(sbn: StatusBarNotification) {
+        if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val ranking = Ranking()
+        val channel = try {
+            if (currentRanking?.getRanking(sbn.key, ranking) == true) ranking.channel?.name?.toString() else null
+        } catch (_: Exception) { null }
+        RecentNotifications.add(Snapshot.of(sbn, channel.orEmpty()))
     }
 
     /** Re-translates the owners of this package's islands, except [exceptKey]. */
@@ -209,30 +230,35 @@ class IslandBridgeService : NotificationListenerService(),
         live.filter { it.key in owners }.forEach { handlePosted(it, fromRefresh = true) }
     }
 
-    /** Translates one source notification and posts, updates or drops its island. Caller holds [active]. */
-    private fun applyLocked(bridge: AppBridge, sbn: StatusBarNotification, pkg: String) {
+    /** Finds the rule for one source notification and posts, updates or drops its island. Caller holds [active]. */
+    private fun applyLocked(sbn: StatusBarNotification, pkg: String) {
         val key = sbn.key
-        val ikey = bridge.islandKeyFor(sbn)
-        val seen = firstSeen[ikey] ?: System.currentTimeMillis()
-        var spec = bridge.translate(sbn, seen)
-        // Do Not Disturb: only calls are worth an island while it is on.
-        if (spec != null && respectDnd && dndActive() &&
-            spec.kind != IslandKind.INCOMING && spec.kind != IslandKind.TIMER
-        ) spec = null
-        val current = active[ikey]
-        if (spec == null) {
-            // Only the owner can take its island down; a push that is "not an island" leaves it alone.
-            if (current?.sourceKey == key) releaseOwner(bridge, ikey, key, pkg)
-            return
+        val now = System.currentTimeMillis()
+        val found = engine.resolve(sbn) { firstSeen[it] ?: now }
+        val spec = found?.spec?.takeUnless { s ->
+            // Do Not Disturb: only calls are worth an island while it is on.
+            (respectDnd && !s.allowInDnd && dndActive()) ||
+                // Its time on the island is over; do not bring it back when everything is re-read.
+                (s.autoDismissMs > 0 && now - sbn.postTime >= s.autoDismissMs)
         }
-        firstSeen[ikey] = seen
+        // Islands this notification was feeding and no longer does: it stopped qualifying, or another
+        // rule claims it now. A push that is "not an island" leaves the islands of others alone.
+        val left = active.filter { it.value.sourceKey == key && (spec == null || it.key != found?.islandKey) }.keys.toList()
+        if (found != null && spec != null) show(found.islandKey, spec, found.custom, sbn, pkg, now)
+        for (ikey in left) if (active[ikey]?.sourceKey == key) releaseOwner(ikey, key, pkg)
+    }
+
+    private fun show(ikey: String, spec: IslandSpec, custom: Boolean, sbn: StatusBarNotification, pkg: String, now: Long) {
+        val key = sbn.key
+        val current = active[ikey]
+        firstSeen.getOrPut(ikey) { now }
         val hash = spec.contentHash()
         if (current != null && current.hash == hash && current.sourceKey == key) return
 
-        // Timed status islands (order updates) come as separate notifications, and some apps
-        // must only ever show one island: keep only this one for the app.
-        if (spec.autoDismissMs > 0 || bridge.singleIsland) {
-            val stale = active.entries.filter { it.value.pkg == pkg && it.key != ikey }
+        // Timed status islands (order updates) come as separate notifications, and some apps must
+        // only ever show one island: keep only this one. Islands of the user's own rules stay.
+        if (!custom && (spec.autoDismissMs > 0 || engine.bridgeFor(pkg)?.singleIsland == true)) {
+            val stale = active.entries.filter { it.value.pkg == pkg && it.key != ikey && !it.value.custom }
             stale.forEach { cancelOurs(it.value.id); firstSeen.remove(it.key) }
             active.keys.removeAll(stale.map { it.key }.toSet())
         }
@@ -240,10 +266,10 @@ class IslandBridgeService : NotificationListenerService(),
         val id = current?.id ?: idFor(ikey)
         try {
             poster.post(id, pkg, spec, sbn.notification, sourceKey = key)
-            active[ikey] = Active(id, hash, pkg, spec, key)
+            active[ikey] = Active(id, hash, pkg, spec, key, custom)
             if (inspector) NotificationLog.event(
                 this,
-                "island ${if (current == null) "posted" else "updated"} [$ikey]: ${spec.kind} \"${spec.title}\" " +
+                "island ${if (current == null) "posted" else "updated"} [$ikey] by ${spec.ruleId}: ${spec.kind} \"${spec.title}\" " +
                     "pill=${spec.pillText} trailing=${spec.trailing} pin=${spec.highlight} progress=${spec.progress} " +
                     "actions=${spec.actions.joinToString { "${it.role}:${it.title}" }}",
             )
@@ -258,13 +284,13 @@ class IslandBridgeService : NotificationListenerService(),
      * same app and island key may take over (same id, so HyperOS updates in place); otherwise the
      * island is cancelled. Caller holds [active].
      */
-    private fun releaseOwner(bridge: AppBridge, ikey: String, ownerKey: String, pkg: String) {
+    private fun releaseOwner(ikey: String, ownerKey: String, pkg: String) {
         val old = active.remove(ikey) ?: return
         val candidates = liveNotifications().orEmpty()
-            .filter { it.packageName == pkg && it.key != ownerKey && bridge.islandKeyFor(it) == ikey }
+            .filter { it.packageName == pkg && it.key != ownerKey && ikey in engine.possibleKeys(it) }
             .sortedByDescending { it.postTime }
         for (c in candidates) {
-            applyLocked(bridge, c, pkg)
+            applyLocked(c, pkg)
             if (active[ikey] != null) {
                 if (inspector) NotificationLog.event(this, "island handed over [$ikey]: ${ownerKey} -> ${c.key}")
                 return
@@ -285,9 +311,7 @@ class IslandBridgeService : NotificationListenerService(),
         synchronized(active) {
             val orphans = active.entries.filter { it.value.sourceKey !in liveKeys }.map { it.key to it.value }
             for ((ikey, island) in orphans) {
-                val bridge = bridgeByPackage[island.pkg]
-                if (bridge != null) releaseOwner(bridge, ikey, island.sourceKey, island.pkg)
-                else { active.remove(ikey); cancelOurs(island.id); firstSeen.remove(ikey) }
+                releaseOwner(ikey, island.sourceKey, island.pkg)
             }
         }
         live.forEach { if (it.packageName != packageName) handlePosted(it) }
@@ -364,10 +388,20 @@ class IslandBridgeService : NotificationListenerService(),
                 }
             }
         }
+        if (key == Settings.KEY_RULES) rulesChanged()
+    }
+
+    /** A rule was saved or deleted: re-decide every live notification, so the change shows at once. */
+    private fun rulesChanged() {
+        synchronized(active) {
+            for ((ikey, a) in active.entries.toList()) active[ikey] = Active(a.id, 0, a.pkg, a.spec, a.sourceKey, a.custom)
+        }
+        resync()
     }
 
     private fun reloadPrefs() {
-        enabled = bridges.filter { settings.isAppEnabled(it.packageName) }.flatMapTo(HashSet()) { it.packages }
+        engine.rules = RuleStore(settings).load()
+        enabled = engine.packages(settings::isAppEnabled)
         inspector = settings.inspectorEnabled
         paused = settings.paused
         respectDnd = settings.respectDnd
